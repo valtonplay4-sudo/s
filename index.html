@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Receptor - Ao Vivo</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+    body { background-color: #0f172a; color: #f8fafc; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; padding: 15px; }
+    .container { width: 100%; max-width: 800px; display: flex; flex-direction: column; align-items: center; gap: 15px; }
+    .video-wrapper { width: 100%; aspect-ratio: 16/9; background: #000; border-radius: 12px; overflow: hidden; position: relative; box-shadow: 0 10px 25px rgba(0,0,0,0.6); border: 2px solid #334155; }
+    video { width: 100%; height: 100%; object-fit: cover; }
+    .overlay { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; align-items: center; background: rgba(15, 23, 42, 0.85); gap: 10px; }
+    .spinner { width: 40px; height: 40px; border: 4px solid #334155; border-top: 4px solid #38bdf8; border-radius: 50%; animation: spin 1s linear infinite; display: none; }
+    @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+    button { padding: 14px 28px; font-size: 1rem; font-weight: bold; cursor: pointer; border-radius: 8px; border: none; background: #0284c7; color: white; transition: background 0.2s ease; z-index: 10; }
+    button:hover { background: #0369a1; }
+    .badge { position: absolute; top: 15px; left: 15px; background: rgba(239, 68, 68, 0.9); color: white; padding: 5px 12px; border-radius: 20px; font-size: 0.8rem; font-weight: bold; display: none; text-transform: uppercase; letter-spacing: 1px; }
+  </style>
+</head>
+<body>
+
+  <div class="container">
+    <div class="video-wrapper">
+      <div id="liveBadge" class="badge">● AO VIVO</div>
+      
+      <!-- Video configurado com atributos essenciais para rodar em celulares -->
+      <video id="remoteVideo" autoplay playsinline controls></video>
+      
+      <div id="overlay" class="overlay">
+        <div id="spinner" class="spinner"></div>
+        <p id="statusMsg">Clique abaixo para iniciar a conexão</p>
+        <button id="joinBtn">Entrar na Trasmissão</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Firebase SDKs -->
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/9.22.1/firebase-database-compat.js"></script>
+
+  <script>
+    const firebaseConfig = {
+      apiKey: "AIzaSyAzVvOZHXy8eNhv2foHMLEB-uEaf9FmcAk",
+      authDomain: "videocall-30b62.firebaseapp.com",
+      databaseURL: "https://videocall-30b62-default-rtdb.firebaseio.com",
+      projectId: "videocall-30b62",
+      storageBucket: "videocall-30b62.firebasestorage.app",
+      messagingSenderId: "652311771429",
+      appId: "1:652311771429:web:8ea57b2d67dfc76a1f02cc"
+    };
+
+    firebase.initializeApp(firebaseConfig);
+    const db = firebase.database();
+    const callRef = db.ref('calls/sala1');
+
+    let pc;
+    const remoteStream = new MediaStream();
+    const remoteVideo = document.getElementById('remoteVideo');
+    const joinBtn = document.getElementById('joinBtn');
+    const overlay = document.getElementById('overlay');
+    const spinner = document.getElementById('spinner');
+    const statusMsg = document.getElementById('statusMsg');
+    const liveBadge = document.getElementById('liveBadge');
+
+    remoteVideo.srcObject = remoteStream;
+
+    const servers = {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' }
+      ]
+    };
+
+    joinBtn.onclick = async () => {
+      try {
+        joinBtn.style.display = 'none';
+        spinner.style.display = 'block';
+        statusMsg.innerText = "Procurando transmissão...";
+
+        pc = new RTCPeerConnection(servers);
+
+        // Adiciona faixas de vídeo/áudio recebidas à stream remota
+        pc.ontrack = (event) => {
+          event.streams[0].getTracks().forEach(track => {
+            remoteStream.addTrack(track);
+          });
+        };
+
+        // Quando o vídeo começar a rodar, esconde a tela de carregamento
+        pc.onconnectionstatechange = () => {
+          if (pc.connectionState === 'connected') {
+            overlay.style.display = 'none';
+            liveBadge.style.display = 'block';
+            remoteVideo.play().catch(e => console.log("Autoplay liberado manualmente:", e));
+          } else if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed') {
+            overlay.style.display = 'flex';
+            spinner.style.display = 'none';
+            statusMsg.innerText = "A transmissão foi encerrada.";
+            liveBadge.style.display = 'none';
+          }
+        };
+
+        // Envia candidatos ICE locais para o Firebase
+        pc.onicecandidate = (event) => {
+          if (event.candidate) {
+            callRef.child('calleeCandidates').push(event.candidate.toJSON());
+          }
+        };
+
+        // Lê a oferta gravada pelo transmissor
+        const offerSnapshot = await callRef.child('offer').once('value');
+        const offer = offerSnapshot.val();
+
+        if (!offer) {
+          spinner.style.display = 'none';
+          joinBtn.style.display = 'block';
+          statusMsg.innerText = "Nenhuma transmissão ativa. Inicie no transmissor primeiro.";
+          return;
+        }
+
+        statusMsg.innerText = "Conectando ao ao vivo...";
+
+        await pc.setRemoteDescription(new RTCSessionDescription(offer));
+
+        // Cria a resposta para o transmissor
+        const answerDescription = await pc.createAnswer();
+        await pc.setLocalDescription(answerDescription);
+
+        await callRef.child('answer').set({
+          type: answerDescription.type,
+          sdp: answerDescription.sdp
+        });
+
+        // Adiciona candidatos ICE enviados pelo transmissor
+        callRef.child('callerCandidates').on('child_added', (snapshot) => {
+          const candidate = new RTCIceCandidate(snapshot.val());
+          pc.addIceCandidate(candidate);
+        });
+
+      } catch (err) {
+        console.error("Erro no receptor:", err);
+        spinner.style.display = 'none';
+        joinBtn.style.display = 'block';
+        statusMsg.innerText = "Erro ao conectar. Tente novamente.";
+      }
+    };
+  </script>
+</body>
+</html>
